@@ -1,5 +1,4 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Core.ApplicationLayer.Pipelines.Cachings.Abstractions;
@@ -153,42 +152,34 @@ public partial class CacheAddingBehavior<TRequest, TResponse>(IDistributedCache 
 
         if (cacheGroupKey is not null)
         {
-            await AddCacheKeyToGroup(cacheGroupKey, cacheKey, slidingExpiration, cancellationToken);
+            await AddCacheKeyToGroup(cacheGroupKey, cacheKey, absoluteCap, cancellationToken);
         }
 
         return response;
     }
 
-    private async Task AddCacheKeyToGroup(string cacheGroupKey, string cacheKey, TimeSpan slidingExpiration, CancellationToken cancellationToken)
+    /// <summary>Lives to the absolute cap: reads keep members alive but not the group, and an expired group clears nothing.</summary>
+    private async Task AddCacheKeyToGroup(string cacheGroupKey, string cacheKey, TimeSpan groupLifetime, CancellationToken cancellationToken)
     {
         if (redisConnectionMultiplexer is IConnectionMultiplexer redis)
         {
-            await AddCacheKeyToGroupAtomicAsync(redis, cacheGroupKey, cacheKey, slidingExpiration);
+            await AddCacheKeyToGroupAtomicAsync(redis, cacheGroupKey, cacheKey, groupLifetime);
             return;
         }
 
-        await AddCacheKeyToGroupBestEffortAsync(cacheGroupKey, cacheKey, slidingExpiration, cancellationToken);
+        await AddCacheKeyToGroupBestEffortAsync(cacheGroupKey, cacheKey, groupLifetime, cancellationToken);
     }
 
-    private static async Task AddCacheKeyToGroupAtomicAsync(IConnectionMultiplexer redis, string cacheGroupKey, string cacheKey, TimeSpan slidingExpiration)
+    private static async Task AddCacheKeyToGroupAtomicAsync(IConnectionMultiplexer redis, string cacheGroupKey, string cacheKey, TimeSpan groupLifetime)
     {
         IDatabase redisDatabase = redis.GetDatabase();
         string groupSetKey = CacheGroupKeys.Members(cacheGroupKey);
-        string groupExpirationKey = CacheGroupKeys.SlidingExpiration(cacheGroupKey);
 
         _ = await redisDatabase.SetAddAsync(groupSetKey, cacheKey);
-
-        RedisValue existingExpiration = await redisDatabase.StringGetAsync(groupExpirationKey);
-        int newExpirationSeconds = Convert.ToInt32(slidingExpiration.TotalSeconds);
-
-        if (!existingExpiration.HasValue || newExpirationSeconds > (int)existingExpiration)
-        {
-            _ = await redisDatabase.StringSetAsync(groupExpirationKey, newExpirationSeconds, slidingExpiration);
-            _ = await redisDatabase.KeyExpireAsync(groupSetKey, slidingExpiration);
-        }
+        _ = await redisDatabase.KeyExpireAsync(groupSetKey, groupLifetime);
     }
 
-    private async Task AddCacheKeyToGroupBestEffortAsync(string cacheGroupKey, string cacheKey, TimeSpan slidingExpiration, CancellationToken cancellationToken)
+    private async Task AddCacheKeyToGroupBestEffortAsync(string cacheGroupKey, string cacheKey, TimeSpan groupLifetime, CancellationToken cancellationToken)
     {
         byte[]? cacheGroupCache = await distributedCache.GetAsync(cacheGroupKey, cancellationToken);
 
@@ -196,34 +187,12 @@ public partial class CacheAddingBehavior<TRequest, TResponse>(IDistributedCache 
             ? JsonSerializer.Deserialize<HashSet<string>>(Encoding.UTF8.GetString(cacheGroupCache)) ?? []
             : [];
 
-        if (!cacheKeysInGroup.Add(cacheKey))
-        {
-            return;
-        }
+        _ = cacheKeysInGroup.Add(cacheKey);
 
-        byte[] newCacheGroupCache = JsonSerializer.SerializeToUtf8Bytes(cacheKeysInGroup);
-
-        byte[]? cacheGroupCacheSlidingExpirationCache = await distributedCache.GetAsync(CacheGroupKeys.SlidingExpiration(cacheGroupKey), cancellationToken);
-
-        int? cacheGroupCacheSlidingExpirationValue = cacheGroupCacheSlidingExpirationCache != null
-            ? Convert.ToInt32(Encoding.UTF8.GetString(cacheGroupCacheSlidingExpirationCache), CultureInfo.InvariantCulture)
-            : null;
-
-        if (cacheGroupCacheSlidingExpirationValue == null || slidingExpiration.TotalSeconds > cacheGroupCacheSlidingExpirationValue)
-        {
-            cacheGroupCacheSlidingExpirationValue = Convert.ToInt32(slidingExpiration.TotalSeconds);
-        }
-
-        byte[] serializeCachedGroupSlidingExpirationData = JsonSerializer.SerializeToUtf8Bytes(cacheGroupCacheSlidingExpirationValue);
-
-        DistributedCacheEntryOptions cacheOptions =
-            new() { SlidingExpiration = TimeSpan.FromSeconds(Convert.ToDouble(cacheGroupCacheSlidingExpirationValue, CultureInfo.InvariantCulture)) };
-
-        await distributedCache.SetAsync(cacheGroupKey, newCacheGroupCache, cacheOptions, cancellationToken);
-        await distributedCache.SetAsync(CacheGroupKeys.SlidingExpiration(cacheGroupKey), serializeCachedGroupSlidingExpirationData, cacheOptions, cancellationToken);
+        DistributedCacheEntryOptions groupOptions = new() { AbsoluteExpirationRelativeToNow = groupLifetime };
+        await distributedCache.SetAsync(cacheGroupKey, JsonSerializer.SerializeToUtf8Bytes(cacheKeysInGroup), groupOptions, cancellationToken);
 
         LogAddedToCacheGroup(cacheGroupKey);
-        LogAddedToCacheGroupSlidingExpiration(cacheGroupKey);
     }
 
     [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "Fetched from Cache -> {CacheKey}")]
@@ -243,7 +212,4 @@ public partial class CacheAddingBehavior<TRequest, TResponse>(IDistributedCache 
 
     [LoggerMessage(EventId = 3, Level = LogLevel.Information, Message = "Added to Cache -> {CacheGroupKey}")]
     private partial void LogAddedToCacheGroup(string? cacheGroupKey);
-
-    [LoggerMessage(EventId = 4, Level = LogLevel.Information, Message = "Added to Cache -> {CacheGroupKey}SlidingExpiration")]
-    private partial void LogAddedToCacheGroupSlidingExpiration(string? cacheGroupKey);
 }
