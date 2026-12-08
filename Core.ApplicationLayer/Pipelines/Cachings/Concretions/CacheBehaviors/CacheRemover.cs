@@ -28,7 +28,6 @@ public class CacheRemover(IDistributedCache distributedCache, IConnectionMultipl
             string cacheGroupKey = prefix + groupKey;
             keys.AddRange(await TakeGroupKeysAsync(cacheGroupKey, cancellationToken));
             keys.Add(cacheGroupKey);
-            keys.Add(CacheGroupKeys.SlidingExpiration(cacheGroupKey));
         }
 
         await Task.WhenAll(keys.Distinct().Select(key => distributedCache.RemoveAsync(key, cancellationToken)));
@@ -41,7 +40,7 @@ public class CacheRemover(IDistributedCache distributedCache, IConnectionMultipl
             IDatabase redisDatabase = redis.GetDatabase();
             string membersKey = CacheGroupKeys.Members(cacheGroupKey);
             RedisValue[] members = await redisDatabase.SetMembersAsync(membersKey);
-            _ = await redisDatabase.KeyDeleteAsync([membersKey, CacheGroupKeys.SlidingExpiration(cacheGroupKey)]);
+            _ = await redisDatabase.KeyDeleteAsync(membersKey);
             return members.Select(member => member.ToString());
         }
 
