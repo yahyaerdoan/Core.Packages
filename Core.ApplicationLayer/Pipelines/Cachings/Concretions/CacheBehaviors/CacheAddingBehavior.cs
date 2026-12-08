@@ -18,8 +18,7 @@ namespace Core.ApplicationLayer.Pipelines.Cachings.Concretions.CacheBehaviors;
 public partial class CacheAddingBehavior<TRequest, TResponse>(IDistributedCache distributedCache, IOptions<CacheSetting> cacheSettings, ILogger<CacheAddingBehavior<TRequest, TResponse>> logger, IConnectionMultiplexer? redisConnectionMultiplexer = null, ITenantContext? tenantContext = null)
     : IPipelineBehavior<TRequest, TResponse> where TRequest : IRequest<TResponse>, ICacheAddRequest
 {
-    private const int LockStripeCount = 64;
-    private static readonly SemaphoreSlim[] s_keyLocks = [.. Enumerable.Range(0, LockStripeCount).Select(_ => new SemaphoreSlim(1, 1))];
+    private static readonly StripedLocks s_keyLocks = new();
 
     private readonly CacheSetting _cacheSettings = cacheSettings.Value;
 
@@ -41,7 +40,7 @@ public partial class CacheAddingBehavior<TRequest, TResponse>(IDistributedCache 
             return deserializedResponse;
         }
 
-        SemaphoreSlim localLock = s_keyLocks[(int)((uint)StringComparer.Ordinal.GetHashCode(cacheKey) % LockStripeCount)];
+        SemaphoreSlim localLock = s_keyLocks.For(cacheKey);
         await localLock.WaitAsync(cancellationToken);
         try
         {
@@ -179,18 +178,28 @@ public partial class CacheAddingBehavior<TRequest, TResponse>(IDistributedCache 
         _ = await redisDatabase.KeyExpireAsync(groupSetKey, groupLifetime);
     }
 
+    /// <summary>Read-modify-write under the group's lock; atomic within one process, best effort across several.</summary>
     private async Task AddCacheKeyToGroupBestEffortAsync(string cacheGroupKey, string cacheKey, TimeSpan groupLifetime, CancellationToken cancellationToken)
     {
-        byte[]? cacheGroupCache = await distributedCache.GetAsync(cacheGroupKey, cancellationToken);
+        SemaphoreSlim groupLock = StripedLocks.Groups.For(cacheGroupKey);
+        await groupLock.WaitAsync(cancellationToken);
+        try
+        {
+            byte[]? cacheGroupCache = await distributedCache.GetAsync(cacheGroupKey, cancellationToken);
 
-        HashSet<string> cacheKeysInGroup = cacheGroupCache != null
-            ? JsonSerializer.Deserialize<HashSet<string>>(Encoding.UTF8.GetString(cacheGroupCache)) ?? []
-            : [];
+            HashSet<string> cacheKeysInGroup = cacheGroupCache != null
+                ? JsonSerializer.Deserialize<HashSet<string>>(Encoding.UTF8.GetString(cacheGroupCache)) ?? []
+                : [];
 
-        _ = cacheKeysInGroup.Add(cacheKey);
+            _ = cacheKeysInGroup.Add(cacheKey);
 
-        DistributedCacheEntryOptions groupOptions = new() { AbsoluteExpirationRelativeToNow = groupLifetime };
-        await distributedCache.SetAsync(cacheGroupKey, JsonSerializer.SerializeToUtf8Bytes(cacheKeysInGroup), groupOptions, cancellationToken);
+            DistributedCacheEntryOptions groupOptions = new() { AbsoluteExpirationRelativeToNow = groupLifetime };
+            await distributedCache.SetAsync(cacheGroupKey, JsonSerializer.SerializeToUtf8Bytes(cacheKeysInGroup), groupOptions, cancellationToken);
+        }
+        finally
+        {
+            _ = groupLock.Release();
+        }
 
         LogAddedToCacheGroup(cacheGroupKey);
     }

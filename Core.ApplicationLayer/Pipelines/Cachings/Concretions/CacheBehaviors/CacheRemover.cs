@@ -44,7 +44,17 @@ public class CacheRemover(IDistributedCache distributedCache, IConnectionMultipl
             return members.Select(member => member.ToString());
         }
 
-        byte[]? cachedGroup = await distributedCache.GetAsync(cacheGroupKey, cancellationToken);
-        return cachedGroup is null ? [] : JsonSerializer.Deserialize<HashSet<string>>(Encoding.UTF8.GetString(cachedGroup)) ?? [];
+        SemaphoreSlim groupLock = StripedLocks.Groups.For(cacheGroupKey);
+        await groupLock.WaitAsync(cancellationToken);
+        try
+        {
+            byte[]? cachedGroup = await distributedCache.GetAsync(cacheGroupKey, cancellationToken);
+            await distributedCache.RemoveAsync(cacheGroupKey, cancellationToken);
+            return cachedGroup is null ? [] : JsonSerializer.Deserialize<HashSet<string>>(Encoding.UTF8.GetString(cachedGroup)) ?? [];
+        }
+        finally
+        {
+            _ = groupLock.Release();
+        }
     }
 }
