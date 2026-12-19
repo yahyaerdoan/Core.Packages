@@ -5,7 +5,7 @@ namespace Core.CrossCuttingConcernLayer.BackgroundJobs;
 
 /// <summary>
 /// Runs <see cref="RunOnceAsync"/> at start-up and then every <see cref="Interval"/>.
-/// A failed run is logged and the next one still happens; stopping the host ends the loop.
+/// A failed or timed-out run is logged and the next one still happens; only stopping the host ends the loop.
 /// </summary>
 public abstract partial class PeriodicBackgroundService(ILogger logger, TimeProvider timeProvider) : BackgroundService
 {
@@ -39,7 +39,8 @@ public abstract partial class PeriodicBackgroundService(ILogger logger, TimeProv
             {
                 await RunOnceAsync(stoppingToken);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            // A cancellation the host did not ask for (a provider timeout) is a failed run, not a stop.
+            catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
             {
                 LogRunFailed(Logger, ex, GetType().Name);
             }
