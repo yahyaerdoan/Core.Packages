@@ -5,13 +5,16 @@ using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Core.SecurityLayer.Extensions;
 
 public static class SecurityServiceRegistration
 {
+    /// <summary>Registers the token helper, and the system clock unless the app registered its own TimeProvider.</summary>
     public static IServiceCollection AddSecurityServices(this IServiceCollection services)
     {
+        services.TryAddSingleton(TimeProvider.System);
         _ = services.AddSingleton<IJwtTokenHelper, JwtTokenHelper>();
         return services;
     }
