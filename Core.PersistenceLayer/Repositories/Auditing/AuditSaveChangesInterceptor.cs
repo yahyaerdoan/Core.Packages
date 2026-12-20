@@ -6,8 +6,8 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 namespace Core.PersistenceLayer.Repositories.Auditing;
 
 /// <summary>
-/// Stamps audit fields on every save, including entities added through a navigation. Created values are set once and never overwritten by an
-/// update; a modified row whose DeletedDate was just set counts as a soft delete and only gets DeletedBy.
+/// Stamps audit fields on every save with <paramref name="timeProvider"/>, including entities added through a navigation. Created values are set
+/// once and never overwritten by an update; a modified row whose DeletedDate was just set counts as a soft delete and gets the clock's time and DeletedBy.
 /// </summary>
 public class AuditSaveChangesInterceptor(IAuditUserProvider auditUserProvider, TimeProvider timeProvider) : SaveChangesInterceptor
 {
@@ -66,6 +66,7 @@ public class AuditSaveChangesInterceptor(IAuditUserProvider auditUserProvider, T
             bool isSoftDelete = entry.Property(nameof(IEntityTimeStamps.DeletedDate)).IsModified && entry.Entity.DeletedDate.HasValue;
             if (isSoftDelete)
             {
+                entry.Entity.DeletedDate = now;
                 if (auditor is not null)
                 {
                     auditor.DeletedBy ??= userId;

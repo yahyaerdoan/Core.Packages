@@ -8,13 +8,15 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace Core.SecurityLayer.JsonWebTokens.Concretions;
 
-public class JwtTokenHelper(IOptions<TokenOption> tokenOptions) : IJwtTokenHelper
+/// <summary>Issue times and expirations come from <paramref name="timeProvider"/>, so they match the clock the API validates tokens against.</summary>
+public class JwtTokenHelper(IOptions<TokenOption> tokenOptions, TimeProvider timeProvider) : IJwtTokenHelper
 {
     private readonly TokenOption _tokenOptions = tokenOptions.Value;
 
     public AccessToken CreateToken(IEnumerable<Claim> claims)
     {
-        DateTime accessTokenExpiration = DateTime.UtcNow.AddMinutes(_tokenOptions.AccessTokenExpiration);
+        DateTime now = timeProvider.GetUtcNow().UtcDateTime;
+        DateTime accessTokenExpiration = now.AddMinutes(_tokenOptions.AccessTokenExpiration);
         SecurityKey securityKey = SecurityKeyHelper.CreateSecurityKey(_tokenOptions.SecurityKey);
         SigningCredentials signingCredentials = SigningCredentialHelper.CreateSigningCredentials(securityKey);
 
@@ -22,7 +24,7 @@ public class JwtTokenHelper(IOptions<TokenOption> tokenOptions) : IJwtTokenHelpe
             _tokenOptions.Issuer,
             _tokenOptions.Audience,
             expires: accessTokenExpiration,
-            notBefore: DateTime.UtcNow,
+            notBefore: now,
             claims: claims,
             signingCredentials: signingCredentials);
 
@@ -35,7 +37,7 @@ public class JwtTokenHelper(IOptions<TokenOption> tokenOptions) : IJwtTokenHelpe
     public RefreshTokenResult CreateRefreshToken()
     {
         string rawToken = SecureTokenGenerator.GenerateUrlSafeToken();
-        DateTime expires = DateTime.UtcNow.AddMinutes(_tokenOptions.RefreshTokenTTL);
+        DateTime expires = timeProvider.GetUtcNow().UtcDateTime.AddMinutes(_tokenOptions.RefreshTokenTTL);
         return new RefreshTokenResult(rawToken, TokenHashingHelper.Hash(rawToken), expires);
     }
 }
