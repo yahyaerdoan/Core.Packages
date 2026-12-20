@@ -14,6 +14,7 @@ using Microsoft.EntityFrameworkCore.Query;
 
 namespace Core.PersistenceLayer.Repositories.EfRepositories;
 
+/// <summary>Created and updated dates are stamped by AuditSaveChangesInterceptor with the app's TimeProvider; register it on the context.</summary>
 public class EfRepositoryBase<TEntity, TEntityId, TContext>(TContext context) :
     IAsyncRepository<TEntity, TEntityId> //,IRepository<TEntity, TEntityId>
     where TEntity : Entity<TEntityId>
@@ -23,7 +24,6 @@ public class EfRepositoryBase<TEntity, TEntityId, TContext>(TContext context) :
 
     public async Task<TEntity> AddAsync(TEntity entity, CancellationToken cancellationToken = default)
     {
-        entity.CreatedDate = DateTimeOffset.UtcNow;
         _ = await Context.AddAsync(entity, cancellationToken);
         _ = await Context.SaveChangesAsync(cancellationToken);
         return entity;
@@ -31,11 +31,6 @@ public class EfRepositoryBase<TEntity, TEntityId, TContext>(TContext context) :
 
     public async Task<ICollection<TEntity>> AddRangeAsync(ICollection<TEntity> entities, CancellationToken cancellationToken = default)
     {
-        foreach (TEntity entity in entities)
-        {
-            entity.CreatedDate = DateTimeOffset.UtcNow;
-        }
-
         await Context.AddRangeAsync(entities, cancellationToken);
         _ = await Context.SaveChangesAsync(cancellationToken);
         return entities;
@@ -199,7 +194,6 @@ public class EfRepositoryBase<TEntity, TEntityId, TContext>(TContext context) :
 
     public async Task<TEntity> UpdateAsync(TEntity entity, CancellationToken cancellationToken = default)
     {
-        entity.UpdatedDate = DateTimeOffset.UtcNow;
         AttachForUpdate(entity);
         _ = await Context.SaveChangesAsync(cancellationToken);
         return entity;
@@ -209,7 +203,6 @@ public class EfRepositoryBase<TEntity, TEntityId, TContext>(TContext context) :
     {
         foreach (TEntity entity in entities)
         {
-            entity.UpdatedDate = DateTimeOffset.UtcNow;
             AttachForUpdate(entity);
         }
 
@@ -240,6 +233,7 @@ public class EfRepositoryBase<TEntity, TEntityId, TContext>(TContext context) :
             );
         }
     }
+    /// <summary>The DeletedDate set here marks the row; AuditSaveChangesInterceptor replaces it with its clock's time on save.</summary>
     protected async Task SetEntityAsSoftDeletedAsync(IEntityTimeStamps entity, CancellationToken cancellationToken = default)
     {
         if (entity.DeletedDate.HasValue)
